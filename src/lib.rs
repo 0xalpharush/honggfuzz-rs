@@ -237,19 +237,93 @@ extern "C" {
 /// }
 /// # }
 /// ```
-#[cfg(not(fuzzing))]
-#[allow(unused_variables)]
-pub fn fuzz<F>(closure: F)
+use std::os::unix::io::RawFd;
+
+// This is the magic file descriptor honggfuzz uses
+const HF_INPUT_FD: RawFd = 1021;
+
+fn is_input_available() -> bool {
+    unsafe {
+        let result = libc::fcntl(HF_INPUT_FD, libc::F_GETFD);
+        if result == -1 && *libc::__errno_location() == libc::EBADF {
+            false // Honggfuzz persistent mode
+        } else {
+            true // Read from file or stdin
+        }
+    }
+}
+
+/// Run the closure with input from a file (for crash reproduction)
+fn run_from_file<F>(closure: F) -> i32
 where
     F: FnOnce(&[u8]),
 {
-    eprintln!("This executable hasn't been built with \"cargo hfuzz\".");
-    eprintln!("Try executing \"cargo hfuzz build\" and check out \"hfuzz_target\" directory.");
-    eprintln!("Or execute \"cargo hfuzz run TARGET\"");
-    std::process::exit(17);
+    let args: Vec<String> = std::env::args().collect();
+
+    let input = if args.len() > 1 {
+        // Read from file specified as last argument
+        match std::fs::read(&args[args.len() - 1]) {
+            Ok(data) => data,
+            Err(e) => {
+                eprintln!("Cannot open '{}': {}", args[args.len() - 1], e);
+                return 1;
+            }
+        }
+    } else {
+        // Read from stdin
+        read_stdin()
+    };
+
+    closure(&input);
+    0
 }
 
-// Registers a panic hook that aborts the process before unwinding.
+fn read_stdin() -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut buf)
+        .expect("Failed to read stdin");
+    buf
+}
+
+#[cfg(fuzzing)]
+pub fn fuzz<F>(closure: F)
+where
+    F: Fn(&[u8]),
+{
+    use std::mem::MaybeUninit;
+
+    lazy_static::initialize(&PANIC_HOOK);
+
+    // Check if running in persistent mode
+    if !is_input_available() {
+        // Running standalone - read input from file/stdin and run once
+        std::process::exit(run_from_file(&closure));
+    }
+
+    // Persistent loop
+    loop {
+        let buf;
+        let mut buf_ptr = MaybeUninit::<*const u8>::uninit();
+        let mut len_ptr = MaybeUninit::<usize>::uninit();
+
+        unsafe {
+            HF_ITER(buf_ptr.as_mut_ptr(), len_ptr.as_mut_ptr());
+            buf = std::slice::from_raw_parts(buf_ptr.assume_init(), len_ptr.assume_init());
+        }
+
+        let did_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            closure(buf);
+        }))
+        .is_err();
+
+        if did_panic {
+            std::process::abort();
+        }
+    }
+}
+
 // It is useful to abort before unwinding so that the fuzzer will then be
 // able to analyse the process stack frames to tell different bugs apart.
 #[cfg(all(fuzzing, not(fuzzing_debug)))]
@@ -259,45 +333,6 @@ lazy_static::lazy_static! {
             std::process::abort();
         }))
     };
-}
-
-#[cfg(all(fuzzing, not(fuzzing_debug)))]
-pub fn fuzz<F>(closure: F)
-where
-    F: FnOnce(&[u8]),
-{
-    use std::mem::MaybeUninit;
-
-    // sets panic hook if not already done
-    lazy_static::initialize(&PANIC_HOOK);
-
-    // get buffer from honggfuzz runtime
-    let buf;
-
-    let mut buf_ptr = MaybeUninit::<*const u8>::uninit();
-    let mut len_ptr = MaybeUninit::<usize>::uninit();
-
-    unsafe {
-        HF_ITER(buf_ptr.as_mut_ptr(), len_ptr.as_mut_ptr());
-        buf = ::std::slice::from_raw_parts(buf_ptr.assume_init(), len_ptr.assume_init());
-    }
-
-    // We still catch unwinding panics just in case the fuzzed code modifies
-    // the panic hook.
-    // If so, the fuzzer will be unable to tell different bugs apart and you will
-    // only be able to find one bug at a time before fixing it to then find a new one.
-    // The closure is assumed to be unwind-safe, which might be unsafe. For more info, check the
-    // [`std::panic::UnwindSafe`] trait.
-    let did_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        closure(buf);
-    }))
-    .is_err();
-
-    if did_panic {
-        // hopefully the custom panic hook will be called before and abort the
-        // process before the stack frames are unwinded.
-        std::process::abort();
-    }
 }
 
 #[cfg(all(fuzzing, fuzzing_debug))]

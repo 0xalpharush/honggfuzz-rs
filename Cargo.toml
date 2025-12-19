@@ -31,6 +31,7 @@ default = ["arbitrary"]
 
 [dependencies]
 arbitrary = { version = "1", optional = true }
+libc = "0.2.178"
 rustc_version = "0.4"
 semver = "1"
 
