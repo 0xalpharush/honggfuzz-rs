@@ -10,7 +10,9 @@ const HONGGFUZZ_TARGET: &str = "hfuzz_target";
 const HONGGFUZZ_WORKSPACE: &str = "hfuzz_workspace";
 
 #[cfg(target_family = "windows")]
-compile_error!("honggfuzz-rs does not currently support Windows but works well under WSL (Windows Subsystem for Linux)");
+compile_error!(
+    "honggfuzz-rs does not currently support Windows but works well under WSL (Windows Subsystem for Linux)"
+);
 
 #[derive(PartialEq)]
 enum BuildType {
@@ -22,12 +24,10 @@ enum BuildType {
 
 // TODO: maybe use `rustc_version` crate
 fn target_triple() -> String {
-    let output = Command::new("rustc").args(&["-v", "-V"]).output().unwrap();
+    let output = Command::new("rustc").args(["-v", "-V"]).output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let triple = stdout
-        .lines()
-        .filter(|l| l.starts_with("host: "))
-        .next()
+        .lines().find(|l| l.starts_with("host: "))
         .unwrap()
         .get(6..)
         .unwrap();
@@ -59,7 +59,7 @@ fn debugger_command(target: &str) -> Command {
         .map(|f| f.to_string_lossy().contains("lldb"))
     {
         Some(true) => {
-            cmd.args(&[
+            cmd.args([
                 "-o",
                 "b rust_panic",
                 "-o",
@@ -72,7 +72,7 @@ fn debugger_command(target: &str) -> Command {
             ]);
         }
         _ => {
-            cmd.args(&[
+            cmd.args([
                 "-ex",
                 "b rust_panic",
                 "-ex",
@@ -83,7 +83,7 @@ fn debugger_command(target: &str) -> Command {
                 &format!("{}/{}/debug/{}", &honggfuzz_target, target_triple(), target),
             ]);
         }
-    };
+    }
 
     cmd
 }
@@ -152,16 +152,17 @@ where
             let hfuzz_build_args: Vec<_> = hfuzz_build_args.split_whitespace().collect();
 
             let hfuzz_build_profile =
-                if let Some(arg) = hfuzz_build_args.iter().find(|f| &f[..9] == "--profile") {
-                    arg.split("=")
-                        .collect::<Vec<_>>()
+                if let Some(arg) = hfuzz_build_args.iter().find(|f| f.starts_with("--profile")) {
+                    let parts: Vec<_> = arg.splitn(2, '=').collect();
+                    parts
                         .get(1)
                         .expect("--profile not in correct format (eg. --profile=<label>)")
+                        .to_string()
                 } else {
-                    "release"
+                    "release".to_string()
                 };
 
-            fs::create_dir_all(&format!("{}/{}/input", &honggfuzz_workspace, target))
+            fs::create_dir_all(format!("{}/{}/input", &honggfuzz_workspace, target))
                 .unwrap_or_else(|_| {
                     println!(
                         "error: failed to create \"{}/{}/input\"",
@@ -171,7 +172,7 @@ where
 
             let command = format!("{}/honggfuzz", &honggfuzz_target);
             let err = Command::new(&command) // exec honggfuzz replacing current process
-                .args(&[
+                .args([
                     "-W",
                     &format!("{}/{}", &honggfuzz_workspace, target),
                     "-f",
@@ -179,7 +180,7 @@ where
                     "-P",
                 ])
                 .args(hfuzz_run_args) // allows user-specified arguments to be given to honggfuzz
-                .args(&[
+                .args([
                     "--",
                     &format!(
                         "{}/{}/{}/{}",
@@ -195,7 +196,10 @@ where
                 .exec();
 
             // code flow will only reach here if honggfuzz failed to execute
-            eprintln!("cannot execute {}, try to execute \"cargo hfuzz build\" from fuzzed project directory", &command);
+            eprintln!(
+                "cannot execute {}, try to execute \"cargo hfuzz build\" from fuzzed project directory",
+                &command
+            );
             eprintln!("{:?}", err);
             process::exit(1);
         }
@@ -208,14 +212,16 @@ where
 {
     let honggfuzz_target = env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| HONGGFUZZ_TARGET.into());
 
-    // HACK: temporary fix, see https://github.com/rust-lang/rust/issues/53945#issuecomment-426824324
+    // HACK: workaround for rustc < 1.87 linking issues with sanitizers.
+    // Since MSRV is 1.85, this is only relevant for older nightly releases.
+    // See https://github.com/rust-lang/rust/issues/53945#issuecomment-426824324
     let use_gold_linker: bool = match rustc_version::version_meta() {
         Ok(version_meta) => match version_meta.channel {
             Channel::Nightly | Channel::Dev => {
                 // old nightly
                 version_meta
                     .commit_date
-                    .map_or(false, |date| *date < *"2025-03-08")
+                    .is_some_and(|date| *date < *"2025-03-08")
             }
             Channel::Stable | Channel::Beta => {
                 // old non-nightly
@@ -224,23 +230,21 @@ where
         },
         Err(_) => false,
     } && match Command::new("which") // only if gold linker is available
-        .args(&["ld.gold"])
+        .args(["ld.gold"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .stdin(Stdio::null())
         .status()
     {
         Err(_) => false,
-        Ok(status) => match status.code() {
-            Some(0) => true,
-            _ => false,
-        },
+        Ok(status) => matches!(status.code(), Some(0)),
     };
 
     let mut rustflags = String::new();
     rustflags.push_str("--cfg fuzzing ");
-    rustflags.push_str("-C debug-assertions ");
-    rustflags.push_str("-C overflow_checks ");
+    rustflags.push_str("-C debug-assertions=y ");
+    rustflags.push_str("-C overflow-checks=y ");
+    rustflags.push_str("-C force-frame-pointers=y ");
 
     let mut cargo_incremental = "1";
     match *build_type {
@@ -253,12 +257,11 @@ where
         BuildType::ProfileWithGrcov => {
             rustflags.push_str("--cfg fuzzing_debug ");
             rustflags.push_str("-Zprofile ");
-            rustflags.push_str("-Cpanic=abort ");
+            rustflags.push_str("-C panic=abort ");
             rustflags.push_str("-C opt-level=0 ");
             rustflags.push_str("-C debuginfo=2 ");
-            rustflags.push_str("-Ccodegen-units=1 ");
-            rustflags.push_str("-Cinline-threshold=0 ");
-            rustflags.push_str("-Clink-dead-code ");
+            rustflags.push_str("-C codegen-units=1 ");
+            rustflags.push_str("-C link-dead-code ");
             //rustflags.push_str("-Coverflow-checks=off ");
             cargo_incremental = "0";
         }
@@ -274,15 +277,17 @@ where
                 // The fix for now is to pass `-C passes=sancov-module` only to
                 // compilers for which the LLVM version is >= 13.
                 let version_meta = rustc_version::version_meta().unwrap();
-                if version_meta.llvm_version.map_or(true, |v| v.major >= 13) {
+                if version_meta.llvm_version.is_none_or(|v| v.major >= 13) {
                     rustflags.push_str("-C passes=sancov-module ");
                 } else {
                     rustflags.push_str("-C passes=sancov ");
-                };
+                }
 
-                rustflags.push_str("-C llvm-args=-sanitizer-coverage-level=4 ");
+                rustflags.push_str("-C llvm-args=-sanitizer-coverage-level=4 "); // enables indirect calls
                 rustflags.push_str("-C llvm-args=-sanitizer-coverage-trace-pc-guard ");
                 rustflags.push_str("-C llvm-args=-sanitizer-coverage-trace-divs ");
+                rustflags.push_str("-C llvm-args=-sanitizer-coverage-trace-geps ");
+                rustflags.push_str("-C llvm-args=-sanitizer-coverage-stack-depth ");
 
                 // trace-compares doesn't work on macOS without a sanitizer
                 if cfg!(not(target_os = "macos")) {
@@ -308,13 +313,13 @@ where
     let cargo_bin = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut command = Command::new(cargo_bin);
     command
-        .args(&["build", "--target", &target_triple()]) // HACK to avoid building build scripts with rustflags
+        .args(["build", "--target", &target_triple()]) // HACK to avoid building build scripts with rustflags
         .args(args)
         .args(hfuzz_build_args.clone()) // allows user-specified arguments to be given to cargo build
         .env("RUSTFLAGS", rustflags)
         .env("CARGO_INCREMENTAL", cargo_incremental)
         .env("CARGO_TARGET_DIR", &honggfuzz_target) // change target_dir to not clash with regular builds
-        .env("CRATE_ROOT", &crate_root);
+        .env("CRATE_ROOT", crate_root);
 
     if *build_type == BuildType::ProfileWithGrcov {
         command
@@ -347,7 +352,7 @@ where
     let honggfuzz_target = env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| HONGGFUZZ_TARGET.into());
     let cargo_bin = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let status = Command::new(cargo_bin)
-        .args(&["clean"])
+        .args(["clean"])
         .args(args)
         .env("CARGO_TARGET_DIR", &honggfuzz_target) // change target_dir to not clash with regular builds
         .status()
@@ -405,7 +410,9 @@ fn main() {
             hfuzz_version();
         }
         _ => {
-            eprintln!("possible commands are: run, run-no-instr, run-debug, build, build-no-instr, build-grcov, build-debug, clean, version");
+            eprintln!(
+                "possible commands are: run, run-no-instr, run-debug, build, build-no-instr, build-grcov, build-debug, clean, version"
+            );
             process::exit(1);
         }
     }

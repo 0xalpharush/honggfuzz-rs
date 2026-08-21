@@ -168,7 +168,7 @@
 //! - Make you software behavior as much as possible deterministic on the fuzzing input
 //!   - [PRNG](https://en.wikipedia.org/wiki/Pseudorandom_number_generator)s must be seeded with a constant or the fuzzer input
 //!   - Behavior shouldn't change based on the computer's clock.
-//!   - Avoid potential undeterministic behavior from racing threads.
+//!   - Avoid potential nondeterministic behavior from racing threads.
 //!   - ...
 //! - Never ever call `std::process::exit()`.
 //! - Disable logging and other unnecessary functionalities.
@@ -184,7 +184,7 @@
 //! #[cfg(fuzzing)]
 //! let mut rng = rand_chacha::ChaCha8Rng::from_seed(&[0]);
 //! #[cfg(not(fuzzing))]
-//! let mut rng = rand::thread_rng();
+//! let mut rng = rand::rng();
 //! # }
 //! ```
 //!
@@ -210,7 +210,7 @@
 pub use arbitrary;
 
 #[cfg(all(fuzzing, not(fuzzing_debug)))]
-extern "C" {
+unsafe extern "C" {
     fn HF_ITER(buf_ptr: *mut *const u8, len_ptr: *mut usize);
 }
 
@@ -218,7 +218,7 @@ extern "C" {
 ///
 /// This slice contains a "random" quantity of "random" data.
 ///
-/// For perstistent fuzzing to work, you have to call it ad vita aeternam in an infinite loop.
+/// For persistent fuzzing to work, you have to call it ad vitam aeternam in an infinite loop.
 ///
 /// The closure is assumed to be unwind-safe, which might be unsafe. For more info, check the
 /// [`std::panic::UnwindSafe`] trait.
@@ -337,8 +337,7 @@ where
     // the panic hook.
     // If so, the fuzzer will be unable to tell different bugs apart and you will
     // only be able to find one bug at a time before fixing it to then find a new one.
-    // The closure is assumed to be unwind-safe, which might be unsafe. For more info, check the
-    // [`std::panic::UnwindSafe`] trait.
+    // The closure is assumed to be unwind-safe; see [`fuzz`] doc for safety notes.
     let did_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         closure(buf);
     }))
@@ -346,7 +345,7 @@ where
 
     if did_panic {
         // hopefully the custom panic hook will be called before and abort the
-        // process before the stack frames are unwinded.
+        // process before the stack frames are unwound.
         std::process::abort();
     }
 }
@@ -378,7 +377,9 @@ where
     closure(&mmap);
 
     eprintln!("This crashfile didn't trigger any panics...");
-    eprintln!("Are you sure that you selected the correct crashfile and that your program's behavior is entirely deterministic and only dependent on the fuzzing input?");
+    eprintln!(
+        "Are you sure that you selected the correct crashfile and that your program's behavior is entirely deterministic and only dependent on the fuzzing input?"
+    );
     std::process::exit(2);
 }
 
@@ -411,7 +412,7 @@ macro_rules! _arbitrary_fuzz {
 ///
 /// For performance reasons, it is recommended that you use the native type `&[u8]` when possible.
 ///
-/// For perstistent fuzzing to work, you have to call it ad vita aeternam in an infinite loop.
+/// For persistent fuzzing to work, you have to call it ad vitam aeternam in an infinite loop.
 ///
 /// ```rust,should_panic
 /// # use honggfuzz::fuzz;
@@ -427,7 +428,6 @@ macro_rules! _arbitrary_fuzz {
 /// }
 /// # }
 /// ```
-
 #[macro_export]
 macro_rules! fuzz {
     (|$buf:ident| $body:block) => {
