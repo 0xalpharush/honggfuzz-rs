@@ -258,14 +258,14 @@ fn is_input_available() -> bool {
         let result = libc::fcntl(HF_INPUT_FD, libc::F_GETFD);
         // https://github.com/google/honggfuzz/blob/8baf395e52a5d5dbb9f16642ad3be419fa6c58cb/libhfuzz/fetch.c#L23-L24
         if result == -1 && *libc::__errno_location() == libc::EBADF {
-            false // Honggfuzz persistent mode
+            false // Read from file or stdin
         } else {
-            true // Read from file or stdin
+            true // Honggfuzz persistent mode
         }
     }
 }
 
-fn run_from_file<F>(closure: F) -> i32
+fn run_standalone<F>(closure: F) -> i32
 where
     F: FnOnce(&[u8]),
 {
@@ -280,20 +280,17 @@ where
             }
         }
     } else {
-        read_stdin()
+        use std::io::Read;
+
+        let mut input = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut input)
+            .expect("Failed to read stdin");
+        input
     };
 
     closure(&input);
     0
-}
-
-fn read_stdin() -> Vec<u8> {
-    use std::io::Read;
-    let mut buf = Vec::new();
-    std::io::stdin()
-        .read_to_end(&mut buf)
-        .expect("Failed to read stdin");
-    buf
 }
 
 // Registers a panic hook that aborts the process before unwinding.
@@ -322,7 +319,7 @@ where
     // Check if running in persistent mode
     if !is_input_available() {
         // Running standalone - read input from file/stdin and run once
-        std::process::exit(run_from_file(closure));
+        std::process::exit(run_standalone(closure));
     }
 
     // Persistent loop
